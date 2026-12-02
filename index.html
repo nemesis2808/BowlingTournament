@@ -325,6 +325,18 @@
         grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
         gap: 12px;
       }
+      .editpanel {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        padding: 16px;
+        border: 1.5px solid var(--line);
+        border-radius: 16px;
+        background: rgba(255, 255, 255, 0.04);
+      }
+      .editpanel[hidden] {
+        display: none;
+      }
       .mcard {
         background: var(--panel-2);
         border: 1px solid var(--line);
@@ -619,6 +631,21 @@
             Tip: link an Excel file once; while this Admin page stays open, every new registration
             from anyone is saved into it automatically (Chrome / Edge).
           </div>
+          <!-- Edit team (admin) -->
+          <div id="editPanel" class="editpanel" hidden>
+            <h3 id="editTitle">Edit team</h3>
+            <div style="max-width: 420px">
+              <label for="eTeamName">Team name</label>
+              <input id="eTeamName" maxlength="30" autocomplete="off" />
+            </div>
+            <div class="members" id="editMembers"></div>
+            <div id="editErr" class="alert" role="alert" hidden></div>
+            <div class="row">
+              <button class="btn" id="editSave" type="button">Save changes</button>
+              <button class="btn ghost" id="editCancel" type="button">Cancel</button>
+              <span class="hint" id="editNote"></span>
+            </div>
+          </div>
           <div class="tablewrap">
             <table>
               <thead>
@@ -766,6 +793,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           if (path === "/api/admin/check") return rpc("api_admin_check", { key: h["x-admin-key"] });
           if (path === "/api/admin/export")
             return rpc("api_admin_export", { key: h["x-admin-key"] });
+          if (path === "/api/admin/update")
+            return rpc("api_admin_update", { key: h["x-admin-key"], d: b });
           const del = path.match(/^\/api\/teams\/([A-Z0-9-]+)$/);
           if (del && m === "DELETE")
             return rpc("api_admin_delete", { key: h["x-admin-key"], tid: del[1] });
@@ -1353,9 +1382,10 @@ https://github.com/nodeca/pako/blob/main/LICENSE
             list
               .map(
                 (t) =>
-                  `<tr><td class="tn">${esc(t.teamId)}</td><td>${esc(t.teamName)}</td><td>${esc(t.registeredBy)}</td><td>${esc(fmtDT(t.createdAt))}</td><td><button class="btn ${delArm === t.teamId ? "danger" : "ghost"}" style="padding:6px 12px;font-size:13px" data-del="${esc(t.teamId)}">${delArm === t.teamId ? "Confirm delete" : "Delete"}</button></td></tr>`,
+                  `<tr><td class="tn">${esc(t.teamId)}</td><td>${esc(t.teamName)}</td><td>${esc(t.registeredBy)}</td><td>${esc(fmtDT(t.createdAt))}</td><td style="white-space:nowrap"><button class="btn ghost" style="padding:6px 12px;font-size:13px;margin-right:6px" data-edit="${esc(t.teamId)}">Edit</button><button class="btn ${delArm === t.teamId ? "danger" : "ghost"}" style="padding:6px 12px;font-size:13px" data-del="${esc(t.teamId)}">${delArm === t.teamId ? "Confirm delete" : "Delete"}</button></td></tr>`,
               )
               .join("") || '<tr><td colspan="5" class="hint">No teams yet.</td></tr>';
+          document.querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => openEdit(b.dataset.edit)));
           document.querySelectorAll("[data-del]").forEach(
             (b) =>
               (b.onclick = async () => {
@@ -1378,6 +1408,75 @@ https://github.com/nodeca/pako/blob/main/LICENSE
               }),
           );
         }
+        /* ---------- admin: edit team ---------- */
+        let editId = null;
+        function openEdit(id) {
+          const t = teams.find((x) => x.teamId === id);
+          if (!t) return;
+          editId = id;
+          $("#editTitle").textContent = `Edit team ${t.teamId} · ${CONFIG.GROUPS[t.group].name}`;
+          $("#eTeamName").value = t.teamName;
+          let h = "";
+          for (let i = 1; i <= 6; i++) {
+            const m = t.members[i - 1] || {};
+            h += `<div class="mcard">
+              <h3>Member ${i}</h3>
+              <div><label for="eb${i}">Badge ID</label><input id="eb${i}" autocomplete="off" value="${esc(m.badge || "")}"></div>
+              <div><label for="ed${i}">Dept code</label><input id="ed${i}" autocomplete="off" maxlength="12" value="${esc(m.dept || "")}"></div>
+              <div class="full"><label for="en${i}">Name (as per NRIC)</label><input id="en${i}" autocomplete="off" value="${esc(m.name || "")}"></div>
+              <div class="full"><label for="eg${i}">Gender</label><select id="eg${i}">
+                <option value="">Select</option>
+                <option value="M" ${m.gender === "M" ? "selected" : ""}>Male</option>
+                <option value="F" ${m.gender === "F" ? "selected" : ""}>Female</option>
+              </select></div>
+            </div>`;
+          }
+          $("#editMembers").innerHTML = h;
+          $("#editErr").hidden = true;
+          $("#editNote").textContent = "";
+          $("#editPanel").hidden = false;
+          $("#editPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+        function closeEdit() {
+          editId = null;
+          $("#editPanel").hidden = true;
+        }
+        $("#editCancel").onclick = closeEdit;
+        $("#editSave").onclick = async () => {
+          if (!editId) return;
+          const members = [];
+          for (let i = 1; i <= 6; i++) {
+            members.push({
+              badge: $("#eb" + i).value,
+              dept: $("#ed" + i).value,
+              name: $("#en" + i).value,
+              gender: $("#eg" + i).value,
+            });
+          }
+          const box = $("#editErr");
+          box.hidden = true;
+          $("#editSave").disabled = true;
+          $("#editNote").textContent = "Saving…";
+          try {
+            await api("/api/admin/update", {
+              method: "POST",
+              headers: { "x-admin-key": adminKey },
+              body: JSON.stringify({ teamId: editId, teamName: $("#eTeamName").value, members }),
+            });
+            const id = editId;
+            closeEdit();
+            await refresh();
+            $("#exportNote").textContent = `Team ${id} updated.`;
+          } catch (err) {
+            const list = (err.data && err.data.errors) || [err.message || "Could not save the changes."];
+            box.innerHTML = "<b>Not saved:</b><br>" + list.map(esc).join("<br>");
+            box.hidden = false;
+            $("#editNote").textContent = "";
+          } finally {
+            $("#editSave").disabled = false;
+          }
+        };
+
         $("#adminLogin").addEventListener("submit", async (e) => {
           e.preventDefault();
           const k = $("#adminKey").value;
